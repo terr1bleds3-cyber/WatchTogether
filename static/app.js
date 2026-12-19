@@ -130,3 +130,5 @@ async function enterRoom(code){
   socket.onclose=()=>{if(!$("watch").classList.contains("hidden"))console.log("Соединение с комнатой закрыто");};
 }
 if(roomCode) enterRoom(roomCode.toUpperCase());
+iframe.allow = "autoplay; encrypted-media; picture-in-picture";
+iframe.referrerPolicy = "strict-origin-when-cross-origin";
