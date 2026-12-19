@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#10111a">
+  <title>WatchTogether — смотрите вместе</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="/">◉ <span>WatchTogether</span></a>
+  <div class="top-actions"><span class="status-dot"></span><span>Вместе интереснее</span></div>
+</header>
+
+<main>
+  <section id="lobby" class="lobby">
+    <div class="hero">
+      <div class="eyebrow">СМОТРИТЕ ВМЕСТЕ, ГДЕ БЫ ВЫ НИ БЫЛИ</div>
+      <h1>Ваш общий<br><span>кинотеатр.</span></h1>
+      <p>Создайте комнату, пригласите друзей и смотрите видео синхронно — с общим чатом и управлением.</p>
+      <div class="name-row">
+        <input id="nickname" maxlength="24" placeholder="Ваше имя" value="Гость">
+      </div>
+      <div class="action-row">
+        <button id="createBtn" class="primary">＋ Создать комнату</button>
+      </div>
+      <div class="join-row">
+        <input id="roomCode" maxlength="7" placeholder="Код комнаты">
+        <button id="joinBtn" class="secondary">Войти</button>
+      </div>
+      <p id="lobbyError" class="error"></p>
+    </div>
+    <div class="feature-grid">
+      <article><b>01</b><h3>Одна ссылка</h3><p>Пригласите друзей по короткой ссылке или коду комнаты.</p></article>
+      <article><b>02</b><h3>Общий ритм</h3><p>Пауза и запуск синхронизируются у всех участников.</p></article>
+      <article><b>03</b><h3>Живой чат</h3><p>Обсуждайте моменты, не покидая просмотр.</p></article>
+    </div>
+  </section>
+
+  <section id="watch" class="watch hidden">
+    <div class="room-heading">
+      <div><div class="eyebrow">ВАША КОМНАТА</div><h2>Совместный просмотр</h2><span id="roomLabel" class="muted"></span></div>
+      <button id="copyBtn" class="secondary">↗ Пригласить друзей</button>
+    </div>
+    <div class="watch-grid">
+      <div class="main-column">
+        <div class="player-shell">
+          <div id="emptyPlayer" class="empty-player">
+            <div class="play-symbol">▶</div><h3>Что будем смотреть?</h3>
+            <p>Добавьте ссылку на YouTube или прямую ссылку на видеофайл.</p>
+          </div>
+          <div id="player"></div>
+        </div>
+        <div class="media-form">
+          <div class="section-label">ДОБАВИТЬ ВИДЕО</div>
+          <div class="media-inputs">
+            <input id="mediaUrl" placeholder="Ссылка на YouTube или MP4 / WebM">
+            <input id="mediaTitle" placeholder="Название (необязательно)">
+            <button id="loadBtn" class="primary">Открыть</button>
+          </div>
+          <p class="hint">Используйте видео, доступные для встраивания, или прямые ссылки на видеофайлы. Защищённые потоки и DRM не поддерживаются.</p>
+        </div>
+        <div class="members-panel">
+          <div class="section-label">СЕЙЧАС В КОМНАТЕ</div>
+          <div id="members" class="members"></div>
+        </div>
+      </div>
+      <aside class="chat-panel">
+        <div class="chat-title"><h3>Общий чат</h3><span>● LIVE</span></div>
+        <div id="messages" class="messages"></div>
+        <form id="chatForm" class="chat-form">
+          <input id="chatInput" maxlength="500" placeholder="Написать сообщение…">
+          <button aria-label="Отправить">➤</button>
+        </form>
+      </aside>
+    </div>
+  </section>
+</main>
+<script src="https://www.youtube.com/iframe_api"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>
