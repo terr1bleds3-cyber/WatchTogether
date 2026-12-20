@@ -34,8 +34,9 @@ async def home():
 
 @app.post("/api/rooms")
 async def create_room(data: CreateRoom):
+    nickname = (data.nickname or "Гость").strip()[:24] or "Гость"
     code = new_room()
-    rooms[code]["host"] = data.nickname[:24]
+    rooms[code]["host"] = nickname
     return {"code": code, "url": f"/?room={code}"}
 
 @app.get("/api/rooms/{code}")

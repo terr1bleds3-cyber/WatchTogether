@@ -2,16 +2,40 @@ const $ = id => document.getElementById(id);
 let roomCode = new URLSearchParams(location.search).get("room");
 let socket = null, ytPlayer = null, videoEl = null, currentMedia = null;
 let isApplyingSync = false, nickname = "Гость", ytInitTimer = null, outgoingQueue = [];
+const stickerItems = [
+  {id:"cats-together", file:"cats-together.webp", alt:"Котята вместе"},
+  {id:"heart-bear", file:"heart-bear.webp", alt:"Мишка с сердцем"},
+  {id:"close-kitten", file:"close-kitten.webp", alt:"Любопытный котёнок"},
+  {id:"sleepy-cat", file:"sleepy-cat.webp", alt:"Сонный кот"}
+];
 function showError(text) { $("lobbyError").textContent = text; }
 function getName() { return ($("nickname").value.trim() || "Гость").slice(0, 24); }
 
 $("createBtn").onclick = async () => {
+  const button = $("createBtn");
+  const originalText = button.textContent;
   try {
     nickname = getName();
-    const res = await fetch("/api/rooms", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({nickname})});
-    if (!res.ok) throw new Error("Не удалось создать комнату");
-    const data = await res.json(); location.href = data.url;
-  } catch (error) { showError(error.message || "Ошибка создания комнаты"); }
+    button.disabled = true;
+    button.textContent = "Создаём комнату…";
+    showError("");
+    const res = await fetch("/api/rooms", {
+      method: "POST",
+      headers: {"Content-Type":"application/json"},
+      body: JSON.stringify({nickname})
+    });
+    const raw = await res.text();
+    let data;
+    try { data = JSON.parse(raw); } catch { throw new Error("Сервер вернул некорректный ответ. Проверьте Render Logs."); }
+    if (!res.ok) throw new Error(data.detail || `Ошибка сервера: ${res.status}`);
+    if (!data.url) throw new Error("Сервер создал комнату, но не вернул ссылку.");
+    location.assign(new URL(data.url, location.origin).href);
+  } catch (error) {
+    showError(error.message || "Не удалось создать комнату. Проверьте соединение.");
+    console.error("Create room failed:", error);
+    button.disabled = false;
+    button.textContent = originalText;
+  }
 };
 $("joinBtn").onclick = () => { const code = $("roomCode").value.trim().toUpperCase(); if (code) location.href = "/?room=" + encodeURIComponent(code); };
 $("copyBtn").onclick = async () => {
