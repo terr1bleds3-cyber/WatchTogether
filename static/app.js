@@ -118,14 +118,15 @@ function renderMedia(media) {
     iframe.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share";
     iframe.allowFullscreen = true;
     iframe.referrerPolicy = "strict-origin-when-cross-origin";
-    iframe.src = `https://www.youtube-nocookie.com/embed/${encodeURIComponent(media.url)}?enablejsapi=1&origin=${encodeURIComponent(location.origin)}&playsinline=1&rel=0&controls=1&autoplay=0&widget_referrer=${encodeURIComponent(location.href)}`;
+    iframe.setAttribute("referrerpolicy", "strict-origin-when-cross-origin");
+    iframe.src = `https://www.youtube.com/embed/${encodeURIComponent(media.url)}?enablejsapi=1&origin=${encodeURIComponent(location.origin)}&playsinline=1&rel=0&controls=1&autoplay=0&widget_referrer=${encodeURIComponent(location.origin)}`;
     ytPlayer = iframe; $("player").append(iframe);
     iframe.addEventListener("load", () => {
       if (ytPlayer !== iframe || !iframe.contentWindow) return;
-      iframe.contentWindow.postMessage(JSON.stringify({event:"listening", id:1, channel:"watchtogether"}), "https://www.youtube-nocookie.com");
-      iframe.contentWindow.postMessage(JSON.stringify({event:"command", func:"addEventListener", args:["onStateChange"]}), "https://www.youtube-nocookie.com");
-      iframe.contentWindow.postMessage(JSON.stringify({event:"command", func:"addEventListener", args:["onError"]}), "https://www.youtube-nocookie.com");
-      iframe.contentWindow.postMessage(JSON.stringify({event:"command", func:"getCurrentTime", args:[]}), "https://www.youtube-nocookie.com");
+      iframe.contentWindow.postMessage(JSON.stringify({event:"listening", id:1, channel:"watchtogether"}), "https://www.youtube.com");
+      iframe.contentWindow.postMessage(JSON.stringify({event:"command", func:"addEventListener", args:["onStateChange"]}), "https://www.youtube.com");
+      iframe.contentWindow.postMessage(JSON.stringify({event:"command", func:"addEventListener", args:["onError"]}), "https://www.youtube.com");
+      iframe.contentWindow.postMessage(JSON.stringify({event:"command", func:"getCurrentTime", args:[]}), "https://www.youtube.com");
     });
     setTimeout(() => {
       if (ytPlayer === iframe && !iframe.contentWindow) {
@@ -147,11 +148,11 @@ function showPlayerError(message) {
   const note = document.createElement("div"); note.className = "player-error"; note.textContent = message; $("player").append(note);
 }
 function sendYouTubeCommand(func, args = []) {
-  if (ytPlayer && ytPlayer.contentWindow) ytPlayer.contentWindow.postMessage(JSON.stringify({event:"command", func, args}), "https://www.youtube-nocookie.com");
+  if (ytPlayer && ytPlayer.contentWindow) ytPlayer.contentWindow.postMessage(JSON.stringify({event:"command", func, args}), "https://www.youtube.com");
 }
 let lastYouTubeTime = 0;
 window.addEventListener("message", event => {
-  if (event.origin !== "https://www.youtube-nocookie.com" || !ytPlayer || event.source !== ytPlayer.contentWindow) return;
+  if (event.origin !== "https://www.youtube.com" || !ytPlayer || event.source !== ytPlayer.contentWindow) return;
   let data; try { data = typeof event.data === "string" ? JSON.parse(event.data) : event.data; } catch { return; }
   if (data?.event === "infoDelivery" && typeof data.info?.currentTime === "number") lastYouTubeTime = data.info.currentTime;
   if (data?.event === "onStateChange" && !isApplyingSync) {

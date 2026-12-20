@@ -9,6 +9,14 @@ import time
 
 BASE = Path(__file__).resolve().parent
 app = FastAPI(title="WatchTogether")
+
+@app.middleware("http")
+async def youtube_referrer_policy(request, call_next):
+    response = await call_next(request)
+    # YouTube embedded playback requires a non-empty HTTP Referer.
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    return response
+
 app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
 
 rooms: Dict[str, dict] = {}
