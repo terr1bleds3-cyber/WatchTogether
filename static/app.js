@@ -297,6 +297,7 @@ async function waitForYT(videoId, target, renderToken) {
         onReady: event => {
           const iframe = event.target.getIframe && event.target.getIframe();
           if (iframe) {
+            iframe.referrerPolicy = "strict-origin-when-cross-origin";
             iframe.title = "YouTube video player";
             iframe.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share";
             iframe.allowFullscreen = true;
@@ -324,7 +325,7 @@ async function waitForYT(videoId, target, renderToken) {
             100: "Видео удалено или доступ к нему ограничен.",
             101: "Автор видео запретил встраивание на другие сайты.",
             150: "Автор видео запретил встраивание на другие сайты.",
-            153: "YouTube не получил Referer. Проверьте настройки приватности браузера и блокировщики контента."
+            153: "YouTube не получил данные об источнике запроса. Отключите блокировщик/защиту от отслеживания для этого сайта и обновите страницу."
           };
           note.textContent = messages[event.data] || `YouTube не смог запустить видео (код ${event.data}). Попробуйте другое видео.`;
           $("player").append(note);
@@ -410,7 +411,9 @@ async function enterRoom(code) {
       const message = JSON.parse(event.data);
 
       if (message.type === "state") {
-        renderMedia(message.state.media);
+        if (message.state.media && message.state.media.url) {
+          renderMedia(message.state.media);
+        }
         renderMembers(message.state.members);
 
         if (message.state.chat.length) {
