@@ -8,6 +8,61 @@ let currentMedia = null;
 let isApplyingSync = false;
 let nickname = "Гость";
 let ytInitTimer = null;
+let outgoingQueue = [];
+
+let ytApiPromise = null;
+let mediaRenderToken = 0;
+
+function loadYouTubeAPI() {
+  if (window.YT && typeof window.YT.Player === "function") {
+    return Promise.resolve(window.YT);
+  }
+  if (ytApiPromise) return ytApiPromise;
+
+  ytApiPromise = new Promise((resolve, reject) => {
+    let settled = false;
+    const timeout = setTimeout(() => finish(new Error("YouTube IFrame API не загрузился за 15 секунд.")), 15000);
+    const previousCallback = window.onYouTubeIframeAPIReady;
+
+    function finish(error) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      clearInterval(poll);
+      if (error) reject(error);
+      else resolve(window.YT);
+    }
+
+    window.onYouTubeIframeAPIReady = () => {
+      try {
+        if (typeof previousCallback === "function") previousCallback();
+      } catch (error) {
+        console.warn("Предыдущий обработчик YouTube API завершился с ошибкой:", error);
+      }
+      if (window.YT && typeof window.YT.Player === "function") finish();
+    };
+
+    // Проверяем API и на случай, если скрипт уже был загружен до установки callback.
+    const poll = setInterval(() => {
+      if (window.YT && typeof window.YT.Player === "function") finish();
+    }, 100);
+
+    let script = document.querySelector('script[src="https://www.youtube.com/iframe_api"]');
+    if (!script) {
+      script = document.createElement("script");
+      script.src = "https://www.youtube.com/iframe_api";
+      script.async = true;
+      script.onerror = () => finish(new Error("Не удалось загрузить YouTube IFrame API. Проверьте подключение или блокировщик рекламы."));
+      document.head.appendChild(script);
+    }
+  }).catch(error => {
+    // Разрешаем повторную попытку после временной сетевой ошибки.
+    ytApiPromise = null;
+    throw error;
+  });
+
+  return ytApiPromise;
+}
 
 function showError(text) {
   $("lobbyError").textContent = text;
@@ -69,8 +124,12 @@ $("chatForm").onsubmit = event => {
   event.preventDefault();
   const text = $("chatInput").value.trim();
   if (text) {
-    send({ type: "chat", text });
-    $("chatInput").value = "";
+    const accepted = send({ type: "chat", text });
+    if (accepted) {
+      $("chatInput").value = "";
+    } else {
+      alert("Нет соединения с комнатой. Подождите подключения и попробуйте ещё раз.");
+    }
   }
 };
 
@@ -100,9 +159,19 @@ function parseMedia(raw) {
 }
 
 function send(data) {
-  if (socket && socket.readyState === WebSocket.OPEN) {
+  if (!socket) return false;
+
+  if (socket.readyState === WebSocket.OPEN) {
     socket.send(JSON.stringify(data));
+    return true;
   }
+
+  if (socket.readyState === WebSocket.CONNECTING) {
+    outgoingQueue.push(data);
+    return true;
+  }
+
+  return false;
 }
 
 function addMessage(item) {
@@ -164,6 +233,7 @@ function destroyPlayer() {
 
 function renderMedia(media) {
   currentMedia = media;
+  const renderToken = ++mediaRenderToken;
   destroyPlayer();
 
   if (!media || !media.url) return;
@@ -177,7 +247,7 @@ function renderMedia(media) {
     container.style.height = "100%";
     $("player").append(container);
 
-    waitForYT(media.url);
+    waitForYT(media.url, container, renderToken);
     return;
   }
 
@@ -213,53 +283,62 @@ function renderMedia(media) {
   }
 }
 
-function waitForYT(videoId) {
-  const startedAt = Date.now();
+async function waitForYT(videoId, target, renderToken) {
+  try {
+    await loadYouTubeAPI();
+    if (!target || !target.isConnected || renderToken !== mediaRenderToken) return;
 
-  ytInitTimer = setInterval(() => {
-    if (window.YT && typeof window.YT.Player === "function") {
-      clearInterval(ytInitTimer);
-      ytInitTimer = null;
-
-      const target = $("youtube-player");
-      if (!target) return;
-
-      ytPlayer = new window.YT.Player("youtube-player", {
-        width: "100%",
-        height: "100%",
-        videoId,
-        playerVars: {
-          playsinline: 1,
-          origin: location.origin,
-          rel: 0
-        },
-        events: {
-          onReady: () => {
-            if (window.pendingSync) applySync(window.pendingSync);
-          },
-          onStateChange: event => {
-            if (isApplyingSync) return;
-
-            if (event.data === window.YT.PlayerState.PLAYING ||
-                event.data === window.YT.PlayerState.PAUSED) {
-              send({
-                type: "control",
-                playing: event.data === window.YT.PlayerState.PLAYING,
-                time: ytPlayer.getCurrentTime()
-              });
-            }
-          },
-          onError: event => {
-            console.warn("YouTube player error:", event.data);
+    ytPlayer = new window.YT.Player(target, {
+      width: "100%",
+      height: "100%",
+      videoId,
+      playerVars: { playsinline: 1, origin: location.origin, rel: 0 },
+      events: {
+        onReady: event => {
+          const iframe = event.target.getIframe && event.target.getIframe();
+          if (iframe) {
+            iframe.referrerPolicy = "strict-origin-when-cross-origin";
+            iframe.title = "YouTube video player";
+            iframe.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share";
+            iframe.allowFullscreen = true;
           }
+          if (window.pendingSync) applySync(window.pendingSync);
+        },
+        onStateChange: event => {
+          if (isApplyingSync || !ytPlayer) return;
+          if (event.data === window.YT.PlayerState.PLAYING ||
+              event.data === window.YT.PlayerState.PAUSED) {
+            send({
+              type: "control",
+              playing: event.data === window.YT.PlayerState.PLAYING,
+              time: ytPlayer.getCurrentTime()
+            });
+          }
+        },
+        onError: event => {
+          console.error("YouTube player error code:", event.data);
+          const note = document.createElement("div");
+          note.className = "player-error";
+          const messages = {
+            2: "Некорректная ссылка на YouTube-видео.",
+            5: "Видео не удалось воспроизвести в HTML5-плеере.",
+            100: "Видео удалено или доступ к нему ограничен.",
+            101: "Автор видео запретил встраивание на другие сайты.",
+            150: "Автор видео запретил встраивание на другие сайты.",
+            153: "YouTube не получил данные об источнике запроса. Отключите блокировщик/защиту от отслеживания для этого сайта и обновите страницу."
+          };
+          note.textContent = messages[event.data] || `YouTube не смог запустить видео (код ${event.data}). Попробуйте другое видео.`;
+          $("player").append(note);
         }
-      });
-    } else if (Date.now() - startedAt > 20000) {
-      clearInterval(ytInitTimer);
-      ytInitTimer = null;
-      console.error("YouTube IFrame API не загрузился.");
-    }
-  }, 250);
+      }
+    });
+  } catch (error) {
+    console.error(error);
+    const note = document.createElement("div");
+    note.className = "player-error";
+    note.textContent = error.message || "Не удалось загрузить YouTube-плеер.";
+    $("player").append(note);
+  }
 }
 
 function applySync(state) {
@@ -321,6 +400,13 @@ async function enterRoom(code) {
       `${protocol}://${location.host}/ws/${code}?name=${encodeURIComponent(nickname)}`
     );
 
+    socket.onopen = () => {
+      while (outgoingQueue.length && socket.readyState === WebSocket.OPEN) {
+        socket.send(JSON.stringify(outgoingQueue.shift()));
+      }
+      console.log("Соединение с комнатой установлено");
+    };
+
     socket.onmessage = event => {
       const message = JSON.parse(event.data);
 
@@ -346,6 +432,7 @@ async function enterRoom(code) {
     };
 
     socket.onclose = () => {
+      outgoingQueue = [];
       console.log("Соединение с комнатой закрыто");
     };
 
