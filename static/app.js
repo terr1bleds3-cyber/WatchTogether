@@ -11,6 +11,7 @@ let ytInitTimer = null;
 let outgoingQueue = [];
 
 let ytApiPromise = null;
+let mediaRenderToken = 0;
 
 function loadYouTubeAPI() {
   if (window.YT && typeof window.YT.Player === "function") {
@@ -232,6 +233,7 @@ function destroyPlayer() {
 
 function renderMedia(media) {
   currentMedia = media;
+  const renderToken = ++mediaRenderToken;
   destroyPlayer();
 
   if (!media || !media.url) return;
@@ -239,19 +241,13 @@ function renderMedia(media) {
   $("emptyPlayer").classList.add("hidden");
 
   if (media.kind === "youtube") {
-    const container = document.createElement("iframe");
+    const container = document.createElement("div");
     container.id = "youtube-player";
-    container.title = "YouTube video player";
     container.style.width = "100%";
     container.style.height = "100%";
-    container.style.border = "0";
-    container.referrerPolicy = "strict-origin-when-cross-origin";
-    container.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share";
-    container.allowFullscreen = true;
-    container.src = "about:blank";
     $("player").append(container);
 
-    waitForYT(media.url, container);
+    waitForYT(media.url, container, renderToken);
     return;
   }
 
@@ -287,23 +283,24 @@ function renderMedia(media) {
   }
 }
 
-async function waitForYT(videoId, target) {
+async function waitForYT(videoId, target, renderToken) {
   try {
     await loadYouTubeAPI();
-    if (!target || !target.isConnected) return;
+    if (!target || !target.isConnected || renderToken !== mediaRenderToken) return;
 
     ytPlayer = new window.YT.Player(target, {
       width: "100%",
       height: "100%",
       videoId,
-      playerVars: {
-        playsinline: 1,
-        origin: location.origin,
-        rel: 0,
-        enablejsapi: 1
-      },
+      playerVars: { playsinline: 1, origin: location.origin, rel: 0 },
       events: {
-        onReady: () => {
+        onReady: event => {
+          const iframe = event.target.getIframe && event.target.getIframe();
+          if (iframe) {
+            iframe.title = "YouTube video player";
+            iframe.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share";
+            iframe.allowFullscreen = true;
+          }
           if (window.pendingSync) applySync(window.pendingSync);
         },
         onStateChange: event => {
@@ -326,7 +323,8 @@ async function waitForYT(videoId, target) {
             5: "Видео не удалось воспроизвести в HTML5-плеере.",
             100: "Видео удалено или доступ к нему ограничен.",
             101: "Автор видео запретил встраивание на другие сайты.",
-            150: "Автор видео запретил встраивание на другие сайты."
+            150: "Автор видео запретил встраивание на другие сайты.",
+            153: "YouTube не получил Referer. Проверьте настройки приватности браузера и блокировщики контента."
           };
           note.textContent = messages[event.data] || `YouTube не смог запустить видео (код ${event.data}). Попробуйте другое видео.`;
           $("player").append(note);
