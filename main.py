@@ -13,6 +13,7 @@ app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
 
 rooms: Dict[str, dict] = {}
 connections: Dict[str, list[WebSocket]] = {}
+STICKERS = {"cats-together", "heart-bear", "close-kitten", "sleepy-cat"}
 
 class CreateRoom(BaseModel):
     nickname: str = "Гость"
@@ -43,10 +44,8 @@ async def room_info(code: str):
     if code not in rooms:
         raise HTTPException(404, "Комната не найдена")
     r = rooms[code]
-    return {
-        "code": code, "media": r["media"], "playing": r["playing"],
-        "time": r["time"], "members": r["members"], "chat": r["chat"][-40:]
-    }
+    return {"code": code, "media": r["media"], "playing": r["playing"],
+            "time": r["time"], "members": r["members"], "chat": r["chat"][-40:]}
 
 async def broadcast(code: str, payload: dict):
     dead = []
@@ -99,7 +98,14 @@ async def websocket_endpoint(ws: WebSocket, code: str):
             elif kind == "chat":
                 text = str(msg.get("text", "")).strip()[:500]
                 if text:
-                    item = {"name": nickname, "text": text, "at": time.strftime("%H:%M")}
+                    item = {"kind": "text", "name": nickname, "text": text, "at": time.strftime("%H:%M")}
+                    r["chat"].append(item)
+                    r["chat"] = r["chat"][-100:]
+                    await broadcast(code, {"type": "chat", "item": item})
+            elif kind == "sticker":
+                sticker = str(msg.get("sticker", ""))
+                if sticker in STICKERS:
+                    item = {"kind": "sticker", "name": nickname, "sticker": sticker, "at": time.strftime("%H:%M")}
                     r["chat"].append(item)
                     r["chat"] = r["chat"][-100:]
                     await broadcast(code, {"type": "chat", "item": item})
