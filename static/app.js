@@ -1,7 +1,7 @@
 const $ = id => document.getElementById(id);
 let roomCode = new URLSearchParams(location.search).get("room");
 let socket = null, ytPlayer = null, videoEl = null, currentMedia = null;
-let ytFrameReady = false;
+let ytFrameReady = false, ytApiPromise = null, mediaRenderToken = 0;
 let isApplyingSync = false, nickname = "Гость", ytInitTimer = null, outgoingQueue = [];
 const stickerItems = [
   {id:"cats-together", file:"cats-together.webp", alt:"Котята вместе"},
@@ -262,97 +262,145 @@ function renderMembers(names) {
   $("members").replaceChildren(); names.forEach(memberName => { const element = document.createElement("span"); element.className = "member"; element.textContent = "● " + memberName; $("members").append(element); });
 }
 function destroyPlayer() {
+  mediaRenderToken++;
   ytFrameReady = false;
-  if (ytPlayer) { try { ytPlayer.src = "about:blank"; } catch {} ytPlayer.remove(); ytPlayer = null; }
-  if (videoEl) { videoEl.pause(); videoEl.remove(); videoEl = null; }
-  $("player").replaceChildren(); $("emptyPlayer").classList.remove("hidden");
+  if (ytPlayer && typeof ytPlayer.destroy === "function") {
+    try { ytPlayer.destroy(); } catch (error) { console.warn("YouTube player cleanup:", error); }
+  }
+  ytPlayer = null;
+  if (videoEl) { try { videoEl.pause(); } catch {} videoEl.remove(); videoEl = null; }
+  $("player").replaceChildren();
+  $("emptyPlayer").classList.remove("hidden");
 }
+
+function loadYouTubeAPI() {
+  if (window.YT && typeof window.YT.Player === "function") return Promise.resolve();
+  if (ytApiPromise) return ytApiPromise;
+  ytApiPromise = new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error("YouTube API не загрузился. Проверьте блокировщик рекламы или доступ к youtube.com.")), 20000);
+    const previousCallback = window.onYouTubeIframeAPIReady;
+    window.onYouTubeIframeAPIReady = () => {
+      clearTimeout(timeout);
+      if (typeof previousCallback === "function") {
+        try { previousCallback(); } catch (error) { console.warn(error); }
+      }
+      resolve();
+    };
+    let script = document.querySelector('script[src*="youtube.com/iframe_api"]');
+    if (!script) {
+      script = document.createElement("script");
+      script.src = "https://www.youtube.com/iframe_api";
+      script.async = true;
+      script.onerror = () => { clearTimeout(timeout); reject(new Error("Не удалось загрузить YouTube IFrame API.")); };
+      document.head.append(script);
+    }
+  }).catch(error => { ytApiPromise = null; throw error; });
+  return ytApiPromise;
+}
+
 function renderMedia(media, forceReload = false) {
   const nextKey = media && media.url ? `${media.kind || "direct"}:${media.url}` : "";
   const currentKey = currentMedia && currentMedia.url ? `${currentMedia.kind || "direct"}:${currentMedia.url}` : "";
-  const playerAlreadyMounted = $("player").children.length > 0;
-  if (!forceReload && nextKey && nextKey === currentKey && playerAlreadyMounted) {
-    return;
-  }
+  if (!forceReload && nextKey && nextKey === currentKey && $("player").children.length > 0) return;
+
   destroyPlayer();
+  const renderToken = mediaRenderToken;
   currentMedia = media;
   if (!media || !media.url) return;
   $("emptyPlayer").classList.add("hidden");
+
   if (media.kind === "youtube") {
-    const iframe = document.createElement("iframe");
-    iframe.title = "YouTube video player";
-    iframe.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share";
-    iframe.allowFullscreen = true;
-    iframe.referrerPolicy = "strict-origin-when-cross-origin";
-    iframe.setAttribute("referrerpolicy", "strict-origin-when-cross-origin");
-    iframe.src = `https://www.youtube.com/embed/${encodeURIComponent(media.url)}?enablejsapi=1&origin=${encodeURIComponent(location.origin)}&playsinline=1&rel=0&controls=1&autoplay=0&widget_referrer=${encodeURIComponent(location.origin)}`;
-    ytPlayer = iframe; $("player").append(iframe);
-    iframe.addEventListener("load", () => {
-      // Do not message the iframe while it still contains its initial same-origin document.
-      if (ytPlayer !== iframe || !iframe.contentWindow) return;
-      ytFrameReady = true;
-      const target = iframe.contentWindow;
-      const targetOrigin = "https://www.youtube.com";
-      target.postMessage(JSON.stringify({event:"listening", id:1, channel:"watchtogether"}), targetOrigin);
-      target.postMessage(JSON.stringify({event:"command", func:"addEventListener", args:["onStateChange"]}), targetOrigin);
-      target.postMessage(JSON.stringify({event:"command", func:"addEventListener", args:["onError"]}), targetOrigin);
-      target.postMessage(JSON.stringify({event:"command", func:"getCurrentTime", args:[]}), targetOrigin);
-      if (window.pendingSync) applySync(window.pendingSync);
-    });
-    setTimeout(() => {
-      if (ytPlayer === iframe && !iframe.contentWindow) {
-        showPlayerError("Не удалось создать YouTube-плеер. Обновите страницу.");
-      }
-    }, 12000);
-    if (window.pendingSync) setTimeout(() => { if (ytPlayer === iframe) applySync(window.pendingSync); }, 1500);
+    const target = document.createElement("div");
+    target.id = "youtube-player";
+    target.style.width = "100%";
+    target.style.height = "100%";
+    $("player").append(target);
+    createYouTubePlayer(media.url, target, renderToken);
     return;
   }
+
   if (media.kind === "direct") {
-    videoEl = document.createElement("video"); videoEl.controls = true; videoEl.playsInline = true; videoEl.preload = "metadata"; videoEl.src = media.url; $("player").append(videoEl);
+    videoEl = document.createElement("video");
+    videoEl.controls = true; videoEl.playsInline = true; videoEl.preload = "metadata"; videoEl.src = media.url;
+    $("player").append(videoEl);
     videoEl.addEventListener("play", () => { if (!isApplyingSync) send({type:"control", playing:true, time:videoEl.currentTime}); });
     videoEl.addEventListener("pause", () => { if (!isApplyingSync) send({type:"control", playing:false, time:videoEl.currentTime}); });
     videoEl.addEventListener("seeked", () => { if (!isApplyingSync) send({type:"control", playing:!videoEl.paused, time:videoEl.currentTime}); });
     videoEl.addEventListener("error", () => showPlayerError("Не удалось загрузить видеофайл. Проверьте прямую ссылку на MP4."));
   }
 }
+
+async function createYouTubePlayer(videoId, target, renderToken) {
+  try {
+    await loadYouTubeAPI();
+    if (!target.isConnected || renderToken !== mediaRenderToken) return;
+    ytPlayer = new window.YT.Player(target, {
+      width: "100%",
+      height: "100%",
+      videoId,
+      playerVars: {
+        playsinline: 1,
+        origin: location.origin,
+        rel: 0,
+        controls: 1,
+        autoplay: 0,
+        enablejsapi: 1
+      },
+      events: {
+        onReady: event => {
+          if (renderToken !== mediaRenderToken) return;
+          ytFrameReady = true;
+          const iframe = event.target.getIframe();
+          if (iframe) {
+            iframe.title = "YouTube video player";
+            iframe.referrerPolicy = "strict-origin-when-cross-origin";
+            iframe.allow = "autoplay; encrypted-media; picture-in-picture; web-share";
+            iframe.allowFullscreen = true;
+          }
+          if (window.pendingSync) applySync(window.pendingSync);
+        },
+        onStateChange: event => {
+          if (renderToken !== mediaRenderToken || isApplyingSync || !ytPlayer) return;
+          const state = event.data;
+          if (state === window.YT.PlayerState.PLAYING || state === window.YT.PlayerState.PAUSED) {
+            send({type:"control", playing:state === window.YT.PlayerState.PLAYING, time:ytPlayer.getCurrentTime()});
+          }
+        },
+        onError: event => {
+          if (renderToken !== mediaRenderToken) return;
+          const code = Number(event.data);
+          const reason = code === 101 || code === 150
+            ? "Автор запретил встраивание этого видео на другие сайты."
+            : code === 100 ? "Видео удалено или недоступно."
+            : code === 153 ? "YouTube не получил данные об источнике запроса. Проверьте блокировщики и настройки защиты от отслеживания."
+            : "YouTube не смог воспроизвести это видео (код " + code + ").";
+          showPlayerError(reason + " Попробуйте другое видео.");
+        }
+      }
+    });
+  } catch (error) {
+    if (renderToken === mediaRenderToken) showPlayerError(error.message || "Не удалось загрузить YouTube-плеер.");
+    console.error("YouTube API:", error);
+  }
+}
 function showPlayerError(message) {
   const note = document.createElement("div"); note.className = "player-error"; note.textContent = message; $("player").append(note);
 }
-function sendYouTubeCommand(func, args = []) {
-  // WebSocket sync messages can arrive before YouTube finishes navigating the iframe.
-  // Sending then targets our own page's origin and causes the postMessage origin error.
-  if (!ytFrameReady || !ytPlayer || !ytPlayer.contentWindow) return false;
-  try {
-    ytPlayer.contentWindow.postMessage(JSON.stringify({event:"command", func, args}), "https://www.youtube.com");
-    return true;
-  } catch (error) {
-    console.warn("YouTube command was skipped until the player is ready:", error);
-    return false;
-  }
-}
-let lastYouTubeTime = 0;
-window.addEventListener("message", event => {
-  if (event.origin !== "https://www.youtube.com" || !ytPlayer || event.source !== ytPlayer.contentWindow) return;
-  let data; try { data = typeof event.data === "string" ? JSON.parse(event.data) : event.data; } catch { return; }
-  if (data?.event === "infoDelivery" && typeof data.info?.currentTime === "number") lastYouTubeTime = data.info.currentTime;
-  if (data?.event === "onStateChange" && !isApplyingSync) {
-    const state = Number(data.info);
-    if (state === 1 || state === 2) send({type:"control", playing:state === 1, time:lastYouTubeTime});
-  }
-  if (data?.event === "onError") {
-    const code = Number(data.info);
-    const reason = code === 101 || code === 150
-      ? "Автор запретил встраивание этого видео на другие сайты."
-      : code === 100 ? "Видео удалено или недоступно." : "YouTube не смог воспроизвести это видео.";
-    showPlayerError(reason + " Попробуйте другое видео.");
-  }
-});
 function applySync(state) {
-  window.pendingSync = state; isApplyingSync = true;
+  window.pendingSync = state;
+  isApplyingSync = true;
   if (videoEl) {
-    try { const targetTime = Number(state.time) || 0; if (Math.abs(videoEl.currentTime - targetTime) > 1.5) videoEl.currentTime = targetTime; if (state.playing) videoEl.play().catch(() => {}); else videoEl.pause(); } catch (error) { console.warn(error); }
-  } else if (ytPlayer && ytPlayer.contentWindow) {
-    try { const targetTime = Number(state.time) || 0; sendYouTubeCommand("seekTo", [targetTime, true]); sendYouTubeCommand(state.playing ? "playVideo" : "pauseVideo"); } catch (error) { console.warn("Не удалось синхронизировать YouTube:", error); }
+    try {
+      const targetTime = Number(state.time) || 0;
+      if (Math.abs(videoEl.currentTime - targetTime) > 1.5) videoEl.currentTime = targetTime;
+      if (state.playing) videoEl.play().catch(() => {}); else videoEl.pause();
+    } catch (error) { console.warn("Video sync:", error); }
+  } else if (ytPlayer && ytFrameReady) {
+    try {
+      const targetTime = Number(state.time) || 0;
+      if (Math.abs((ytPlayer.getCurrentTime() || 0) - targetTime) > 1.5) ytPlayer.seekTo(targetTime, true);
+      if (state.playing) ytPlayer.playVideo(); else ytPlayer.pauseVideo();
+    } catch (error) { console.warn("YouTube sync:", error); }
   }
   setTimeout(() => { isApplyingSync = false; }, 800);
 }
