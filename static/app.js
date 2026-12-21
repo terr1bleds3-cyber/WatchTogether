@@ -353,7 +353,7 @@ async function enterRoom(code) {
     socket.onmessage = event => {
       const message = JSON.parse(event.data);
       if (message.type === "state") { renderMedia(message.state.media); renderMembers(message.state.members); if (message.state.chat.length) { $("messages").replaceChildren(); message.state.chat.forEach(addMessage); } applySync({time:message.state.time, playing:message.state.playing}); }
-      if (message.type === "media") renderMedia(message.media, true);
+      if (message.type === "media") renderMedia(message.media);
       if (message.type === "sync") applySync(message);
       if (message.type === "chat") addMessage(message.item);
       if (message.type === "members") renderMembers(message.members);
