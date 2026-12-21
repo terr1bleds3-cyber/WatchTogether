@@ -44,7 +44,26 @@
         <div class="media-form">
           <div class="section-label">ДОБАВИТЬ ВИДЕО</div>
           <div class="media-inputs"><input id="mediaUrl" placeholder="Ссылка на YouTube или MP4 / WebM"><input id="mediaTitle" placeholder="Название (необязательно)"><button id="loadBtn" class="primary">Открыть</button></div>
-          <p class="hint">Используйте видео, доступные для встраивания, или прямые ссылки на видеофайлы. Защищённые потоки и DRM не поддерживаются.</p>
+          <div class="upload-panel">
+            <div class="upload-copy"><b>Или загрузите видео с компьютера</b><small>MP4, WebM, OGG, MOV или M4V · до 500 МБ</small></div>
+            <div class="upload-controls">
+              <input id="videoFile" type="file" accept="video/mp4,video/webm,video/ogg,video/quicktime,.m4v,.ogv">
+              <button id="uploadBtn" class="primary" type="button">Загрузить и смотреть</button>
+            </div>
+            <div id="uploadProgress" class="upload-progress hidden"><div id="uploadProgressBar"></div></div>
+            <p id="uploadStatus" class="hint" role="status">После загрузки видео появится в плеере у всех участников комнаты.</p>
+          </div>
+          <div class="catalog-heading">Или выберите фильм из каталога</div>
+          <div class="service-row">
+            <button type="button" class="service-button active" id="archiveService"><span class="service-logo archive-logo">IA</span><span><b>Internet Archive</b><small>Открытые фильмы</small></span></button>
+            <button type="button" class="service-button" id="youtubeService"><span class="service-logo youtube-logo">▶</span><span><b>YouTube</b><small>Вставьте ссылку выше</small></span></button>
+          </div>
+          <div id="archiveCatalog" class="archive-catalog">
+            <div class="catalog-search"><input id="archiveSearch" placeholder="Название фильма, например: Sherlock Holmes"><button id="archiveSearchBtn" class="secondary" type="button">Найти</button></div>
+            <p class="hint">Показываются только записи, помеченные в Internet Archive как public domain и имеющие MP4-файл. Доступность зависит от прав и региона.</p>
+            <div id="archiveResults" class="archive-results"><span class="catalog-empty">Введите название фильма для поиска.</span></div>
+          </div>
+          <p class="hint">Фильмы из каталога запускаются в общем плеере у всех участников. Встраивание сторонних сервисов с DRM не поддерживается.</p>
         </div>
         <div class="members-panel"><div class="section-label">СЕЙЧАС В КОМНАТЕ</div><div id="members" class="members"></div></div>
       </div>

@@ -1,11 +1,16 @@
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, UploadFile, File
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from pathlib import Path
+import uuid
 from typing import Dict
 import secrets
 import time
+import asyncio
+import json
+import urllib.parse
+import urllib.request
 
 BASE = Path(__file__).resolve().parent
 app = FastAPI(title="WatchTogether")
@@ -18,6 +23,18 @@ async def youtube_referrer_policy(request, call_next):
     return response
 
 app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
+
+UPLOAD_DIR = BASE / "uploads"
+UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+MAX_UPLOAD_SIZE = 500 * 1024 * 1024  # 500 MB
+ALLOWED_VIDEO_TYPES = {
+    ".mp4": "video/mp4",
+    ".webm": "video/webm",
+    ".ogv": "video/ogg",
+    ".ogg": "video/ogg",
+    ".mov": "video/quicktime",
+    ".m4v": "video/x-m4v",
+}
 
 rooms: Dict[str, dict] = {}
 connections: Dict[str, list[WebSocket]] = {}
@@ -47,6 +64,47 @@ async def create_room(data: CreateRoom):
     rooms[code]["host"] = nickname
     return {"code": code, "url": f"/?room={code}"}
 
+@app.post("/api/upload")
+async def upload_video(file: UploadFile = File(...)):
+    original_name = Path(file.filename or "video").name
+    extension = Path(original_name).suffix.lower()
+    if extension not in ALLOWED_VIDEO_TYPES:
+        raise HTTPException(400, "Поддерживаются MP4, WebM, OGG, MOV и M4V.")
+
+    stored_name = f"{uuid.uuid4().hex}{extension}"
+    destination = UPLOAD_DIR / stored_name
+    total_size = 0
+    try:
+        with destination.open("wb") as output:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                total_size += len(chunk)
+                if total_size > MAX_UPLOAD_SIZE:
+                    raise HTTPException(413, "Файл больше 500 МБ. Выберите видео меньшего размера.")
+                output.write(chunk)
+    except Exception:
+        destination.unlink(missing_ok=True)
+        raise
+    finally:
+        await file.close()
+
+    if total_size == 0:
+        destination.unlink(missing_ok=True)
+        raise HTTPException(400, "Файл пустой.")
+
+    return {
+        "url": f"/uploads/{stored_name}",
+        "title": original_name,
+        "size": total_size,
+        "content_type": ALLOWED_VIDEO_TYPES[extension],
+    }
+
+
+app.mount("/uploads", StaticFiles(directory=UPLOAD_DIR), name="uploads")
+
+
 @app.get("/api/rooms/{code}")
 async def room_info(code: str):
     code = code.upper()
@@ -66,6 +124,60 @@ async def broadcast(code: str, payload: dict):
     for ws in dead:
         if ws in connections.get(code, []):
             connections[code].remove(ws)
+
+
+
+def _archive_json(url: str):
+    request = urllib.request.Request(url, headers={"User-Agent": "WatchTogether/1.0 (film catalogue)"})
+    with urllib.request.urlopen(request, timeout=12) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+@app.get("/api/catalog/archive")
+async def archive_catalog(q: str = "", page: int = 1):
+    query = " ".join((q or "").split())[:80]
+    if len(query) < 2:
+        raise HTTPException(400, "Введите название фильма (минимум 2 символа).")
+    page = max(1, min(int(page or 1), 5))
+    # Restrict the built-in catalogue to records explicitly tagged as public domain.
+    terms = f'mediatype:movies AND licenseurl:*publicdomain* AND title:({query})'
+    params = urllib.parse.urlencode({
+        "q": terms, "fl[]": ["identifier", "title", "year", "licenseurl"],
+        "rows": 12, "page": page, "output": "json", "sort[]": "downloads desc"
+    }, doseq=True)
+    try:
+        search_data = await asyncio.to_thread(_archive_json, "https://archive.org/advancedsearch.php?" + params)
+        docs = search_data.get("response", {}).get("docs", [])
+        async def make_item(doc):
+            identifier = str(doc.get("identifier", ""))
+            if not identifier:
+                return None
+            try:
+                meta = await asyncio.to_thread(_archive_json, "https://archive.org/metadata/" + urllib.parse.quote(identifier, safe=""))
+                files = meta.get("files", [])
+                candidates = []
+                for file in files:
+                    name = str(file.get("name", ""))
+                    if name.lower().endswith(".mp4") and not file.get("private"):
+                        size = int(file.get("size", 0) or 0)
+                        source = str(file.get("source", ""))
+                        candidates.append((0 if source == "derivative" else 1, 0 if "512kb" not in name.lower() else 1, size, name))
+                if not candidates:
+                    return None
+                candidates.sort()
+                filename = candidates[0][3]
+                media_url = "https://archive.org/download/" + urllib.parse.quote(identifier, safe="") + "/" + urllib.parse.quote(filename, safe="")
+                license_url = str(doc.get("licenseurl", ""))
+                return {"id": identifier, "title": str(doc.get("title", identifier)), "year": str(doc.get("year", "")), "url": media_url, "page": "https://archive.org/details/" + urllib.parse.quote(identifier, safe=""), "license": license_url}
+            except Exception:
+                return None
+        items = await asyncio.gather(*(make_item(doc) for doc in docs))
+        return {"items": [item for item in items if item], "page": page}
+    except HTTPException:
+        raise
+    except Exception as error:
+        raise HTTPException(502, "Не удалось получить каталог Internet Archive. Попробуйте позже.") from error
+
 
 @app.websocket("/ws/{code}")
 async def websocket_endpoint(ws: WebSocket, code: str):

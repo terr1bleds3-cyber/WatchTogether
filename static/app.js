@@ -70,6 +70,162 @@ document.addEventListener("click", event => {
   if (!event.target.closest("#stickerPicker") && !event.target.closest("#stickerToggle")) $("stickerPicker").classList.add("hidden");
 });
 
+async function searchArchive() {
+  const query = $("archiveSearch").value.trim();
+  const results = $("archiveResults");
+  if (query.length < 2) {
+    results.textContent = "Введите минимум 2 символа.";
+    return;
+  }
+  const button = $("archiveSearchBtn");
+  button.disabled = true;
+  button.textContent = "Ищем…";
+  results.replaceChildren();
+  const loading = document.createElement("span");
+  loading.className = "catalog-empty";
+  loading.textContent = "Ищем фильмы с доступным MP4…";
+  results.append(loading);
+  try {
+    const response = await fetch("/api/catalog/archive?q=" + encodeURIComponent(query));
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.detail || "Не удалось выполнить поиск.");
+    results.replaceChildren();
+    if (!data.items || !data.items.length) {
+      const empty = document.createElement("span");
+      empty.className = "catalog-empty";
+      empty.textContent = "Подходящих фильмов с MP4 не найдено. Попробуйте другое название.";
+      results.append(empty);
+      return;
+    }
+    data.items.forEach(film => {
+      const card = document.createElement("article");
+      card.className = "archive-film";
+      const title = document.createElement("strong");
+      title.textContent = film.title || "Без названия";
+      const year = document.createElement("small");
+      year.textContent = film.year ? "Год: " + film.year : "Год не указан";
+      const play = document.createElement("button");
+      play.type = "button";
+      play.textContent = "▶ Смотреть вместе";
+      play.onclick = () => {
+        if (!send({type:"media", url:film.url, kind:"direct", title:film.title || "Фильм"})) {
+          alert("Нет соединения с комнатой. Подождите подключения и попробуйте ещё раз.");
+          return;
+        }
+        $("mediaTitle").value = film.title || "Фильм";
+        $("mediaUrl").value = film.url;
+      };
+      const source = document.createElement("a");
+      source.href = film.page;
+      source.target = "_blank";
+      source.rel = "noopener noreferrer";
+      source.textContent = "Страница фильма и сведения о правах";
+      card.append(title, year, play, source);
+      results.append(card);
+    });
+  } catch (error) {
+    results.replaceChildren();
+    const message = document.createElement("span");
+    message.className = "catalog-empty";
+    message.textContent = error.message || "Ошибка поиска. Попробуйте позже.";
+    results.append(message);
+  } finally {
+    button.disabled = false;
+    button.textContent = "Найти";
+  }
+}
+
+const MAX_UPLOAD_BYTES = 500 * 1024 * 1024;
+const ALLOWED_UPLOAD_EXTENSIONS = new Set(["mp4", "webm", "ogg", "ogv", "mov", "m4v"]);
+
+$("uploadBtn").onclick = () => {
+  const file = $("videoFile").files[0];
+  if (!file) {
+    $("uploadStatus").textContent = "Сначала выберите видеофайл.";
+    return;
+  }
+  const extension = file.name.split(".").pop().toLowerCase();
+  if (!ALLOWED_UPLOAD_EXTENSIONS.has(extension)) {
+    $("uploadStatus").textContent = "Этот формат не поддерживается. Выберите MP4, WebM, OGG, MOV или M4V.";
+    return;
+  }
+  if (file.size > MAX_UPLOAD_BYTES) {
+    $("uploadStatus").textContent = "Файл больше 500 МБ. Выберите видео меньшего размера.";
+    return;
+  }
+  if (file.size === 0) {
+    $("uploadStatus").textContent = "Выбранный файл пустой.";
+    return;
+  }
+
+  const button = $("uploadBtn");
+  const status = $("uploadStatus");
+  const progress = $("uploadProgress");
+  const progressBar = $("uploadProgressBar");
+  const formData = new FormData();
+  formData.append("file", file, file.name);
+  button.disabled = true;
+  button.textContent = "Загрузка…";
+  progress.classList.remove("hidden");
+  progressBar.style.width = "0%";
+  status.textContent = "Загружаем видео на сервер…";
+
+  const request = new XMLHttpRequest();
+  request.open("POST", "/api/upload");
+  request.upload.onprogress = event => {
+    if (event.lengthComputable) {
+      const percent = Math.round(event.loaded / event.total * 100);
+      progressBar.style.width = percent + "%";
+      status.textContent = `Загрузка: ${percent}%`;
+    }
+  };
+  request.onload = () => {
+    let result;
+    try { result = JSON.parse(request.responseText); } catch { result = {}; }
+    if (request.status < 200 || request.status >= 300) {
+      status.textContent = result.detail || "Не удалось загрузить файл. Попробуйте ещё раз.";
+      button.disabled = false;
+      button.textContent = "Загрузить и смотреть";
+      return;
+    }
+
+    const title = file.name.replace(/\.[^.]+$/, "") || "Видео с компьютера";
+    $("mediaUrl").value = new URL(result.url, location.origin).href;
+    $("mediaTitle").value = title;
+    const accepted = send({ type: "media", url: result.url, kind: "direct", title });
+    if (accepted) {
+      status.textContent = "Видео загружено и отправлено в общую комнату. Участники могут нажать Play.";
+      progressBar.style.width = "100%";
+    } else {
+      status.textContent = "Файл загружен, но нет соединения с комнатой. Обновите страницу и попробуйте снова.";
+    }
+    button.disabled = false;
+    button.textContent = "Загрузить и смотреть";
+  };
+  request.onerror = () => {
+    status.textContent = "Ошибка сети при загрузке. Проверьте соединение и попробуйте ещё раз.";
+    button.disabled = false;
+    button.textContent = "Загрузить и смотреть";
+  };
+  request.send(formData);
+};
+
+$("archiveSearchBtn").onclick = searchArchive;
+$("archiveSearch").addEventListener("keydown", event => {
+  if (event.key === "Enter") searchArchive();
+});
+$("youtubeService").onclick = () => {
+  $("youtubeService").classList.add("active");
+  $("archiveService").classList.remove("active");
+  $("mediaUrl").focus();
+  $("archiveCatalog").classList.add("hidden");
+};
+$("archiveService").onclick = () => {
+  $("archiveService").classList.add("active");
+  $("youtubeService").classList.remove("active");
+  $("archiveCatalog").classList.remove("hidden");
+};
+
 function parseMedia(raw) {
   try {
     const url = new URL(raw), host = url.hostname.toLowerCase();
@@ -109,8 +265,16 @@ function destroyPlayer() {
   if (videoEl) { videoEl.pause(); videoEl.remove(); videoEl = null; }
   $("player").replaceChildren(); $("emptyPlayer").classList.remove("hidden");
 }
-function renderMedia(media) {
-  currentMedia = media; destroyPlayer(); if (!media || !media.url) return;
+function renderMedia(media, forceReload = false) {
+  const nextKey = media && media.url ? `${media.kind || "direct"}:${media.url}` : "";
+  const currentKey = currentMedia && currentMedia.url ? `${currentMedia.kind || "direct"}:${currentMedia.url}` : "";
+  const playerAlreadyMounted = $("player").children.length > 0;
+  if (!forceReload && nextKey && nextKey === currentKey && playerAlreadyMounted) {
+    return;
+  }
+  destroyPlayer();
+  currentMedia = media;
+  if (!media || !media.url) return;
   $("emptyPlayer").classList.add("hidden");
   if (media.kind === "youtube") {
     const iframe = document.createElement("iframe");
@@ -189,7 +353,7 @@ async function enterRoom(code) {
     socket.onmessage = event => {
       const message = JSON.parse(event.data);
       if (message.type === "state") { renderMedia(message.state.media); renderMembers(message.state.members); if (message.state.chat.length) { $("messages").replaceChildren(); message.state.chat.forEach(addMessage); } applySync({time:message.state.time, playing:message.state.playing}); }
-      if (message.type === "media") renderMedia(message.media);
+      if (message.type === "media") renderMedia(message.media, true);
       if (message.type === "sync") applySync(message);
       if (message.type === "chat") addMessage(message.item);
       if (message.type === "members") renderMembers(message.members);
