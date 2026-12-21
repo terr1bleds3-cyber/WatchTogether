@@ -1,6 +1,7 @@
 const $ = id => document.getElementById(id);
 let roomCode = new URLSearchParams(location.search).get("room");
 let socket = null, ytPlayer = null, videoEl = null, currentMedia = null;
+let ytFrameReady = false;
 let isApplyingSync = false, nickname = "Гость", ytInitTimer = null, outgoingQueue = [];
 const stickerItems = [
   {id:"cats-together", file:"cats-together.webp", alt:"Котята вместе"},
@@ -261,6 +262,7 @@ function renderMembers(names) {
   $("members").replaceChildren(); names.forEach(memberName => { const element = document.createElement("span"); element.className = "member"; element.textContent = "● " + memberName; $("members").append(element); });
 }
 function destroyPlayer() {
+  ytFrameReady = false;
   if (ytPlayer) { try { ytPlayer.src = "about:blank"; } catch {} ytPlayer.remove(); ytPlayer = null; }
   if (videoEl) { videoEl.pause(); videoEl.remove(); videoEl = null; }
   $("player").replaceChildren(); $("emptyPlayer").classList.remove("hidden");
@@ -286,11 +288,16 @@ function renderMedia(media, forceReload = false) {
     iframe.src = `https://www.youtube.com/embed/${encodeURIComponent(media.url)}?enablejsapi=1&origin=${encodeURIComponent(location.origin)}&playsinline=1&rel=0&controls=1&autoplay=0&widget_referrer=${encodeURIComponent(location.origin)}`;
     ytPlayer = iframe; $("player").append(iframe);
     iframe.addEventListener("load", () => {
+      // Do not message the iframe while it still contains its initial same-origin document.
       if (ytPlayer !== iframe || !iframe.contentWindow) return;
-      iframe.contentWindow.postMessage(JSON.stringify({event:"listening", id:1, channel:"watchtogether"}), "https://www.youtube.com");
-      iframe.contentWindow.postMessage(JSON.stringify({event:"command", func:"addEventListener", args:["onStateChange"]}), "https://www.youtube.com");
-      iframe.contentWindow.postMessage(JSON.stringify({event:"command", func:"addEventListener", args:["onError"]}), "https://www.youtube.com");
-      iframe.contentWindow.postMessage(JSON.stringify({event:"command", func:"getCurrentTime", args:[]}), "https://www.youtube.com");
+      ytFrameReady = true;
+      const target = iframe.contentWindow;
+      const targetOrigin = "https://www.youtube.com";
+      target.postMessage(JSON.stringify({event:"listening", id:1, channel:"watchtogether"}), targetOrigin);
+      target.postMessage(JSON.stringify({event:"command", func:"addEventListener", args:["onStateChange"]}), targetOrigin);
+      target.postMessage(JSON.stringify({event:"command", func:"addEventListener", args:["onError"]}), targetOrigin);
+      target.postMessage(JSON.stringify({event:"command", func:"getCurrentTime", args:[]}), targetOrigin);
+      if (window.pendingSync) applySync(window.pendingSync);
     });
     setTimeout(() => {
       if (ytPlayer === iframe && !iframe.contentWindow) {
@@ -312,7 +319,16 @@ function showPlayerError(message) {
   const note = document.createElement("div"); note.className = "player-error"; note.textContent = message; $("player").append(note);
 }
 function sendYouTubeCommand(func, args = []) {
-  if (ytPlayer && ytPlayer.contentWindow) ytPlayer.contentWindow.postMessage(JSON.stringify({event:"command", func, args}), "https://www.youtube.com");
+  // WebSocket sync messages can arrive before YouTube finishes navigating the iframe.
+  // Sending then targets our own page's origin and causes the postMessage origin error.
+  if (!ytFrameReady || !ytPlayer || !ytPlayer.contentWindow) return false;
+  try {
+    ytPlayer.contentWindow.postMessage(JSON.stringify({event:"command", func, args}), "https://www.youtube.com");
+    return true;
+  } catch (error) {
+    console.warn("YouTube command was skipped until the player is ready:", error);
+    return false;
+  }
 }
 let lastYouTubeTime = 0;
 window.addEventListener("message", event => {
