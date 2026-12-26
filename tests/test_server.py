@@ -78,5 +78,52 @@ class ServerTests(unittest.TestCase):
                 self.assertEqual(state["media"]["url"],url)
                 self.assertTrue(state["playing"])
                 self.assertEqual(len(state["chat"]),2)
+    def test_http_fallback_and_retry(self):
+        code = self.client.post("/api/rooms", json={"nickname":"Alice"}).json()["code"]
+        url = f"/api/rooms/{code}"
+        def send(client_id, name, command):
+            return self.client.post(url + "/commands", json={"client_id":client_id,"name":name,"command":command})
+        def state(client_id, name):
+            return self.client.get(url, params={"client_id":client_id,"name":name}).json()
+        state("a","Alice")
+        self.assertEqual(set(state("b","Bob")["members"]), {"Alice","Bob"})
+        message = {"type":"chat","id":"a:1","text":"Hello from HTTP"}
+        first = send("a","Alice",message)
+        self.assertEqual(first.status_code,200)
+        # Simulate lost response: retry the exact same command.
+        self.assertEqual(send("a","Alice",message).status_code,200)
+        self.assertEqual(len(state("b","Bob")["chat"]),1)
+        self.assertEqual(state("b","Bob")["chat"][0]["name"],"Alice")
+        self.assertEqual(send("b","Bob",{"id":"b:1","type":"sticker","sticker":"heart-bear"}).status_code,200)
+        self.assertEqual(len(state("a","Alice")["chat"]),2)
+        media = send("a","Alice",{"id":"a:2","type":"media","kind":"youtube","url":"sQZELu53kys","title":"Test"})
+        self.assertEqual(media.json()["state"]["revision"],1)
+        self.assertEqual(state("b","Bob")["media"]["url"],"sQZELu53kys")
+        play = {"type":"control","id":"a:3","playing":True,"time":10}
+        self.assertEqual(send("a","Alice",play).json()["state"]["revision"],2)
+        self.assertEqual(send("a","Alice",play).json()["state"]["revision"],2)
+        self.assertTrue(state("b","Bob")["playing"])
+        self.assertGreaterEqual(state("b","Bob")["time"],10)
+        self.assertEqual(send("b","Bob",{"id":"b:2","type":"control","time":"NaN"}).status_code,400)
+        self.assertEqual(self.client.post("/api/rooms/DOESNOTEXIST/commands",json={"client_id":"a","command":message}).status_code,404)
+
+    def test_http_to_websocket_and_back(self):
+        code = self.client.post("/api/rooms", json={"nickname":"Alice"}).json()["code"]
+        url = f"/api/rooms/{code}"
+        with self.client.websocket_connect(f"/ws/{code}?name=Alice&client_id=a") as a:
+            self.assertEqual(a.receive_json()["type"],"state")
+            self.assertEqual(a.receive_json()["type"],"members")
+            r = self.client.post(url+"/commands",json={"client_id":"b","name":"Bob","command":{"type":"chat","text":"HTTP message","id":"b:1"}})
+            self.assertEqual(r.status_code,200)
+            for _ in range(3):
+                item = a.receive_json()
+                if item["type"]=="chat": break
+            self.assertEqual(item["item"]["name"],"Bob")
+            a.send_json({"type":"chat","text":"WS message","id":"a:1"})
+            for _ in range(3):
+                item = a.receive_json()
+                if item["type"]=="chat": break
+            self.assertEqual(item["item"]["text"],"WS message")
+            self.assertEqual([x["text"] for x in self.client.get(url).json()["chat"]],["HTTP message","WS message"])
 if __name__=="__main__":
     unittest.main()

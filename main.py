@@ -6,6 +6,7 @@ from pathlib import Path
 import uuid
 import re
 import os
+import math
 from typing import Dict
 import secrets
 import time
@@ -50,7 +51,8 @@ def new_room():
     rooms[code] = {
         "media": {"url": "", "kind": "empty", "title": ""},
         "playing": False, "time": 0.0, "updated": time.time(),
-        "host": "", "members": [], "chat": []
+        "host": "", "members": [], "chat": [], "revision": 0,
+        "http_clients": {}, "processed": {}
     }
     connections[code] = []
     return code
@@ -118,32 +120,135 @@ async def get_uploaded_video(filename: str):
         media_type=media_type,
         filename=filename,
         content_disposition_type="inline",
-        headers={"Accept-Ranges": "bytes", "Cache-Control": "public, max-age=3600"},
+        headers={"Accept-Ranges": "bytes", "Cache-Control": "private, no-cache"},
     )
 
 
+def clean_name(name):
+    return str(name or "").strip()[:24] or "Гость"
+
+
+def room_members(code):
+    r = rooms[code]
+    now = time.time()
+    clients = r["http_clients"]
+    for key in list(clients):
+        if now - clients[key][1] > 45:
+            del clients[key]
+    names = [clean_name(ws.query_params.get("name")) for ws in connections.get(code, [])]
+    names += [value[0] for value in clients.values()]
+    return list(dict.fromkeys(names))
+
+
+def touch_client(code, client_id, nickname):
+    if client_id and len(client_id) <= 80:
+        clients = rooms[code]["http_clients"]
+        if len(clients) < 500 or client_id in clients:
+            clients[client_id] = (clean_name(nickname), time.time())
+
+
+def room_state(code):
+    r = rooms[code]
+    return {"code": code, "media": r["media"], "playing": r["playing"],
+            "time": r["time"] + (max(0, time.time() - r["updated"]) if r["playing"] else 0),
+            "members": room_members(code), "chat": r["chat"][-100:],
+            "revision": r["revision"]}
+
+
 @app.get("/api/rooms/{code}")
-async def room_info(code: str):
+async def room_info(code: str, client_id: str = "", name: str = ""):
     code = code.upper()
     if code not in rooms:
         raise HTTPException(404, "Комната не найдена")
-    r = rooms[code]
-    return {"code": code, "media": r["media"], "playing": r["playing"],
-            "time": r["time"], "members": r["members"], "chat": r["chat"][-40:]}
+    before = room_members(code)
+    touch_client(code, client_id, name)
+    state = room_state(code)
+    if state["members"] != before:
+        await broadcast(code, {"type": "members", "members": state["members"]})
+    return state
 
-async def broadcast(code: str, payload: dict, exclude: WebSocket | None = None):
-    dead = []
-    for ws in list(connections.get(code, [])):
-        if ws is exclude:
-            continue
+
+async def broadcast(code: str, payload: dict, exclude: WebSocket | None = None, exclude_client: str = ""):
+    async def deliver(ws):
+        if ws is exclude or (exclude_client and ws.query_params.get("client_id") == exclude_client):
+            return
         try:
-            await ws.send_json(payload)
+            await asyncio.wait_for(ws.send_json(payload), timeout=3)
         except Exception:
-            dead.append(ws)
-    for ws in dead:
-        if ws in connections.get(code, []):
-            connections[code].remove(ws)
+            if ws in connections.get(code, []):
+                connections[code].remove(ws)
+    await asyncio.gather(*(deliver(ws) for ws in list(connections.get(code, []))))
 
+
+async def handle_command(code, msg, nickname, ws=None, client_id=""):
+    r = rooms[code]
+    kind = msg.get("type")
+    command_id = msg.get("id")
+    key = (client_id, command_id) if client_id and isinstance(command_id, str) and len(command_id) <= 100 else None
+    if key and key in r["processed"]:
+        return
+    if kind == "media":
+        url = str(msg.get("url", "")).strip()
+        title = str(msg.get("title", "Видео"))[:100]
+        media_kind = str(msg.get("kind", "direct"))
+        if not url or len(url) > 2000 or media_kind not in ("youtube", "direct"):
+            raise HTTPException(400, "Некорректное видео")
+        r["media"] = {"url": url, "kind": media_kind, "title": title}
+        r["time"], r["playing"], r["updated"] = 0.0, False, time.time()
+        r["revision"] += 1
+        events = [({"type": "media", "media": r["media"], "revision": r["revision"]}, False),
+                  ({"type": "sync", "playing": False, "time": 0, "revision": r["revision"]}, False)]
+    elif kind == "control":
+        try:
+            position = float(msg.get("time", 0))
+            if not math.isfinite(position):
+                raise ValueError()
+        except (ValueError, TypeError):
+            raise HTTPException(400, "Некорректное время")
+        r["time"], r["playing"], r["updated"] = max(0.0, position), bool(msg.get("playing", False)), time.time()
+        r["revision"] += 1
+        events = [({"type": "sync", "playing": r["playing"], "time": r["time"], "revision": r["revision"]}, True)]
+    elif kind in ("chat", "sticker"):
+        text = str(msg.get("text", "")).strip()[:500]
+        sticker = str(msg.get("sticker", ""))
+        if (kind == "chat" and not text) or (kind == "sticker" and sticker not in STICKERS):
+            raise HTTPException(400, "Некорректное сообщение")
+        item = {"id": uuid.uuid4().hex, "kind": "text" if kind == "chat" else "sticker", "name": nickname, "at": time.strftime("%H:%M")}
+        item["text" if kind == "chat" else "sticker"] = text if kind == "chat" else sticker
+        r["chat"].append(item)
+        r["chat"] = r["chat"][-100:]
+        events = [({"type": "chat", "item": item}, False)]
+    else:
+        raise HTTPException(400, "Неизвестная команда")
+    if key:
+        r["processed"][key] = True
+        if len(r["processed"]) > 2000:
+            del r["processed"][next(iter(r["processed"]))]
+    for event, skip_sender in events:
+        await broadcast(code, event, exclude=ws if skip_sender else None,
+                        exclude_client=client_id if skip_sender else "")
+
+
+class RoomCommand(BaseModel):
+    client_id: str
+    name: str = "Гость"
+    command: dict
+
+
+@app.post("/api/rooms/{code}/commands")
+async def room_command(code: str, data: RoomCommand):
+    code = code.upper()
+    if code not in rooms:
+        raise HTTPException(404, "Комната больше не существует")
+    if not data.client_id or len(data.client_id) > 80:
+        raise HTTPException(400, "Некорректный идентификатор клиента")
+    before = room_members(code)
+    touch_client(code, data.client_id, data.name)
+    await handle_command(code, data.command, clean_name(data.name), client_id=data.client_id)
+    state = room_state(code)
+    if state["members"] != before:
+        await broadcast(code, {"type": "members", "members": state["members"]})
+    return {"ok": True, "state": state}
 
 
 def _archive_json(url: str):
@@ -201,62 +306,30 @@ async def archive_catalog(q: str = "", page: int = 1):
 @app.websocket("/ws/{code}")
 async def websocket_endpoint(ws: WebSocket, code: str):
     code = code.upper()
+    await ws.accept()
     if code not in rooms:
         await ws.close(code=4404)
         return
-    await ws.accept()
-    nickname = (ws.query_params.get("name") or "").strip()[:24] or "Гость"
+    nickname = clean_name(ws.query_params.get("name"))
+    client_id = ws.query_params.get("client_id", "")
     connections[code].append(ws)
-    r = rooms[code]
-    if nickname not in r["members"]:
-        r["members"].append(nickname)
-    await ws.send_json({"type": "state", "state": {
-        "media": r["media"], "playing": r["playing"],
-        "time": r["time"] + (time.time() - r["updated"] if r["playing"] else 0),
-        "members": r["members"], "chat": r["chat"][-40:]
-    }})
-    await broadcast(code, {"type": "members", "members": r["members"]})
     try:
+        await ws.send_json({"type": "state", "state": room_state(code)})
+        await broadcast(code, {"type": "members", "members": room_members(code)})
         while True:
             msg = await ws.receive_json()
-            kind = msg.get("type")
-            if kind == "ping":
+            if not isinstance(msg, dict):
+                continue
+            if msg.get("type") == "ping":
                 await ws.send_json({"type": "pong", "at": time.time()})
                 continue
-            if kind == "media":
-                url = str(msg.get("url", "")).strip()
-                title = str(msg.get("title", "Видео"))[:100]
-                media_kind = str(msg.get("kind", "direct"))
-                if not url or len(url) > 2000:
-                    continue
-                r["media"] = {"url": url, "kind": media_kind, "title": title}
-                r["time"], r["playing"], r["updated"] = 0.0, False, time.time()
-                await broadcast(code, {"type": "media", "media": r["media"]})
-                await broadcast(code, {"type": "sync", "playing": False, "time": 0})
-            elif kind == "control":
-                r["time"] = max(0.0, float(msg.get("time", 0)))
-                r["playing"] = bool(msg.get("playing", False))
-                r["updated"] = time.time()
-                await broadcast(code, {"type": "sync", "playing": r["playing"], "time": r["time"]}, exclude=ws)
-            elif kind == "chat":
-                text = str(msg.get("text", "")).strip()[:500]
-                if text:
-                    item = {"kind": "text", "name": nickname, "text": text, "at": time.strftime("%H:%M")}
-                    r["chat"].append(item)
-                    r["chat"] = r["chat"][-100:]
-                    await broadcast(code, {"type": "chat", "item": item})
-            elif kind == "sticker":
-                sticker = str(msg.get("sticker", ""))
-                if sticker in STICKERS:
-                    item = {"kind": "sticker", "name": nickname, "sticker": sticker, "at": time.strftime("%H:%M")}
-                    r["chat"].append(item)
-                    r["chat"] = r["chat"][-100:]
-                    await broadcast(code, {"type": "chat", "item": item})
-    except WebSocketDisconnect:
+            try:
+                await handle_command(code, msg, nickname, ws=ws, client_id=client_id)
+            except HTTPException as error:
+                await ws.send_json({"type": "error", "detail": error.detail})
+    except (WebSocketDisconnect, RuntimeError):
         pass
     finally:
         if ws in connections.get(code, []):
             connections[code].remove(ws)
-        if nickname in r["members"]:
-            r["members"].remove(nickname)
-        await broadcast(code, {"type": "members", "members": r["members"]})
+        await broadcast(code, {"type": "members", "members": room_members(code)})

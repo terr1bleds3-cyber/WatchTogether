@@ -35,7 +35,7 @@ ctx.YT={PlayerState:{PLAYING:1,PAUSED:2,ENDED:0},Player:class {
 }};
 const sent=[];
 ctx.sent=sent;
-vm.runInContext("socket={readyState:1,send:(m)=>sent.push(JSON.parse(m))}",ctx);
+vm.runInContext("send=(m)=>{sent.push(m);return true}",ctx);
 const run=code=>vm.runInContext(code,ctx);
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
 (async()=>{

@@ -43,3 +43,7 @@ button:disabled{opacity:.65;cursor:wait}.error{white-space:normal}
 @media(max-width:600px){.archive-results{grid-template-columns:1fr}.catalog-search{flex-direction:column}.service-row{display:grid;grid-template-columns:1fr 1fr}.service-button{padding:9px}}
 
 .upload-panel{margin-top:14px;padding:14px;background:#11131f;border:1px solid #ffffff14;border-radius:13px}.upload-copy{display:flex;flex-direction:column;gap:4px}.upload-copy b{font-size:12px}.upload-copy small{font-size:10px;color:var(--muted)}.upload-controls{display:flex;gap:9px;align-items:center;margin-top:11px}.upload-controls input{min-width:0;flex:1;font-size:11px}.upload-controls button{white-space:nowrap;font-size:11px}.upload-controls button:disabled{opacity:.6;cursor:wait}.upload-progress{height:7px;margin-top:12px;overflow:hidden;background:#292b3b;border-radius:20px}.upload-progress div{height:100%;width:0;background:linear-gradient(90deg,#9b72ff,#ef91bb);border-radius:20px;transition:width .15s}.upload-panel .hint{margin-bottom:0}.upload-progress.hidden{display:none!important}@media(max-width:600px){.upload-controls{align-items:stretch;flex-direction:column}.upload-controls input{width:100%}}
+
+.chat-title .connection-wait{color:#f5bc83;letter-spacing:0}.connection-notice{display:block;color:#ffccdc;font-size:12px;line-height:1.5;margin:8px 0}.chat-title #connectionStatus{letter-spacing:0;text-align:right;font-size:11px}
+
+.player-error .retry-video{margin-left:8px;padding:5px 10px;font-size:12px;vertical-align:middle}
