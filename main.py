@@ -1,5 +1,5 @@
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, UploadFile, File
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from pathlib import Path
@@ -102,7 +102,22 @@ async def upload_video(file: UploadFile = File(...)):
     }
 
 
-app.mount("/uploads", StaticFiles(directory=UPLOAD_DIR), name="uploads")
+@app.get("/uploads/{filename}")
+async def get_uploaded_video(filename: str):
+    # Only generated UUID filenames are served; never accept arbitrary filesystem paths.
+    if not re.fullmatch(r"[a-f0-9]{32}\\.(mp4|webm|ogv|ogg|mov|m4v)", filename, re.IGNORECASE):
+        raise HTTPException(404, "Файл не найден")
+    path = UPLOAD_DIR / filename
+    if not path.is_file():
+        raise HTTPException(404, "Видео больше недоступно на сервере")
+    media_type = ALLOWED_VIDEO_TYPES.get(path.suffix.lower(), "application/octet-stream")
+    return FileResponse(
+        path,
+        media_type=media_type,
+        filename=filename,
+        content_disposition_type="inline",
+        headers={"Accept-Ranges": "bytes", "Cache-Control": "public, max-age=3600"},
+    )
 
 
 @app.get("/api/rooms/{code}")
@@ -201,6 +216,9 @@ async def websocket_endpoint(ws: WebSocket, code: str):
         while True:
             msg = await ws.receive_json()
             kind = msg.get("type")
+            if kind == "ping":
+                await ws.send_json({"type": "pong", "at": time.time()})
+                continue
             if kind == "media":
                 url = str(msg.get("url", "")).strip()
                 title = str(msg.get("title", "Видео"))[:100]
