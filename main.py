@@ -4,6 +4,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from pathlib import Path
 import uuid
+import re
+import os
 from typing import Dict
 import secrets
 import time
@@ -24,7 +26,7 @@ async def youtube_referrer_policy(request, call_next):
 
 app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
 
-UPLOAD_DIR = BASE / "uploads"
+UPLOAD_DIR = Path(os.environ.get("UPLOAD_DIR", str(BASE / "uploads"))).resolve()
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 MAX_UPLOAD_SIZE = 500 * 1024 * 1024  # 500 MB
 ALLOWED_VIDEO_TYPES = {
@@ -33,7 +35,7 @@ ALLOWED_VIDEO_TYPES = {
     ".ogv": "video/ogg",
     ".ogg": "video/ogg",
     ".mov": "video/quicktime",
-    ".m4v": "video/x-m4v",
+    ".m4v": "video/mp4",
 }
 
 rooms: Dict[str, dict] = {}
@@ -102,10 +104,10 @@ async def upload_video(file: UploadFile = File(...)):
     }
 
 
-@app.get("/uploads/{filename}")
+@app.api_route("/uploads/{filename}", methods=["GET", "HEAD"])
 async def get_uploaded_video(filename: str):
     # Only generated UUID filenames are served; never accept arbitrary filesystem paths.
-    if not re.fullmatch(r"[a-f0-9]{32}\\.(mp4|webm|ogv|ogg|mov|m4v)", filename, re.IGNORECASE):
+    if not re.fullmatch(r"[a-f0-9]{32}\.(mp4|webm|ogv|ogg|mov|m4v)", filename, re.IGNORECASE):
         raise HTTPException(404, "Файл не найден")
     path = UPLOAD_DIR / filename
     if not path.is_file():
@@ -129,9 +131,11 @@ async def room_info(code: str):
     return {"code": code, "media": r["media"], "playing": r["playing"],
             "time": r["time"], "members": r["members"], "chat": r["chat"][-40:]}
 
-async def broadcast(code: str, payload: dict):
+async def broadcast(code: str, payload: dict, exclude: WebSocket | None = None):
     dead = []
-    for ws in connections.get(code, []):
+    for ws in list(connections.get(code, [])):
+        if ws is exclude:
+            continue
         try:
             await ws.send_json(payload)
         except Exception:
@@ -201,7 +205,7 @@ async def websocket_endpoint(ws: WebSocket, code: str):
         await ws.close(code=4404)
         return
     await ws.accept()
-    nickname = (ws.query_params.get("name") or "Гость")[:24]
+    nickname = (ws.query_params.get("name") or "").strip()[:24] or "Гость"
     connections[code].append(ws)
     r = rooms[code]
     if nickname not in r["members"]:
@@ -233,7 +237,7 @@ async def websocket_endpoint(ws: WebSocket, code: str):
                 r["time"] = max(0.0, float(msg.get("time", 0)))
                 r["playing"] = bool(msg.get("playing", False))
                 r["updated"] = time.time()
-                await broadcast(code, {"type": "sync", "playing": r["playing"], "time": r["time"]})
+                await broadcast(code, {"type": "sync", "playing": r["playing"], "time": r["time"]}, exclude=ws)
             elif kind == "chat":
                 text = str(msg.get("text", "")).strip()[:500]
                 if text:
